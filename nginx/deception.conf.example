@@ -1,0 +1,25 @@
+# Example for an isolated lab. Include in the http context.
+# Render the include with nginx_policy.py before testing this configuration.
+upstream lab_web {
+    server 127.0.0.1:18081;
+}
+upstream lab_honeypot {
+    server 127.0.0.1:18082;
+}
+
+geo $deception_risk {
+    default 0;
+    include /etc/nginx/deception/risky.geo;
+}
+map $deception_risk $deception_upstream {
+    default lab_web;
+    1 lab_honeypot;
+}
+
+server {
+    listen 127.0.0.1:18080;
+    location / {
+        proxy_set_header Host $host;
+        proxy_pass http://$deception_upstream;
+    }
+}

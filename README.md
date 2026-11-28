@@ -1,358 +1,48 @@
-![Python](https://img.shields.io/badge/Python-3.11-blue)
+# Active Deception for Web Security
 
-![Suricata](https://img.shields.io/badge/Suricata-8.0.3-red)
-
-![Nginx](https://img.shields.io/badge/Nginx-Reverse%20Proxy-green)
-
-![SQLite](https://img.shields.io/badge/SQLite-Database-blue)
-
-![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange)
-
-![License](https://img.shields.io/badge/License-MIT-yellow)
-
-
-# Active Deception System
-
-An Active Deception Security System that automatically detects malicious traffic using **Suricata IDS**, evaluates attacker risk levels, and dynamically redirects suspicious clients to a **Honeypot** through an **Nginx Reverse Proxy**.
-
-Unlike traditional IDS solutions that only detect attacks, this project actively deceives attackers while protecting the real production server.
-
----
-
-# Project Architecture
+A defensive lab prototype that scores Suricata EVE alerts by client IP and exports an Nginx policy for routing selected traffic to a honeypot. It lets you trace a routing decision back to the alerts that contributed to it.
 
 ```text
-                +----------------------+
-                |     Attacker (Kali)  |
-                +----------+-----------+
-                           |
-                      HTTP Request
-                           |
-                           v
-+-------------------------------------------------------+
-| VM1 : Deception Gateway                               |
-|-------------------------------------------------------|
-| • Nginx Reverse Proxy                                 |
-| • Suricata IDS                                        |
-| • Python Controller                                   |
-| • SQLite Database                                     |
-|-------------------------------------------------------|
-| Detect → Risk Analysis → Redirect Decision            |
-+-------------+----------------------------+------------+
-              |                            |
-              |                            |
-              v                            v
-+-------------------------+      +-----------------------+
-| VM2 : Real Web Server   |      | VM3 : Honeypot        |
-| 192.168.85.150          |      | 192.168.85.160        |
-+-------------------------+      +-----------------------+
+Suricata EVE alerts → Python risk engine → Risk snapshot → Nginx geo policy
+                                                            ├─ Web server
+                                                            └─ Honeypot
 ```
 
----
+## Run the demo
 
-# Features
+Python 3.10+ on macOS or Linux. No Python dependencies are required.
 
-## Suricata IDS
-
-- Suricata 8.0.3
-- Custom OWASP Top 10 Detection Rules
-- Real-time Attack Detection
-- JSON Logging via `eve.json`
-
-### Supported Detection
-
-- SQL Injection
-- Cross Site Scripting (XSS)
-- Command Injection
-- Directory Traversal
-- SSRF
-- Authentication Attacks
-- Request Smuggling
-- Deserialization
-- Broken Access Control
-- Nmap Scanning
-
----
-
-## Python Controller
-
-The controller continuously analyzes Suricata alerts.
-
-Current functions
-
-- Parse `eve.json`
-- Remove duplicated events
-- Calculate attacker risk scores
-- Store attack history
-- Update attacker status
-- Generate `risky_ips.json`
-
----
-
-## SQLite Database
-
-### alert_events
-
-Stores every detected attack.
-
-Information stored
-
-- Source IP
-- Destination IP
-- Signature
-- Severity
-- Timestamp
-- Raw Suricata Event
-
----
-
-### risk_scores
-
-Maintains cumulative attacker scores.
-
-Example
-
-| Source IP | Score | Status |
-|-----------|------:|--------|
-|192.168.85.144|18|RISKY|
-|192.168.85.120|4|NORMAL|
-
----
-
-### controller_runs
-
-Stores controller execution history.
-
-Includes
-
-- Start Time
-- End Time
-- Processed Events
-- Duplicate Events
-- Invalid Events
-
----
-
-# Automatic Risk Evaluation
-
-Each detected attack increases the attacker's risk score.
-
-Example
-
-| Attack | Score |
-|---------|------:|
-|SQL Injection|+8|
-|Command Injection|+10|
-|Directory Traversal|+4|
-|Nmap Scan|+2|
-
-Once the accumulated score exceeds the threshold, the attacker is classified as:
-
-```text
-RISKY
+```sh
+python3 -m unittest -v
+python3 demo.py
 ```
 
----
+The demo generates three synthetic alert records in a temporary directory. One client receives a score of 10 and stays on the web route. A second client receives a score of 20 and crosses the threshold of 15. The demo checks which addresses are exported, then checks the two local HTTP upstream responses using that decision.
 
-# Automatic Nginx Synchronization
+For an integration check through **actual Nginx**, start Docker and run:
 
-```text
-Suricata Alert
-
-↓
-
-Python Controller
-
-↓
-
-SQLite
-
-↓
-
-risky_ips.json
-
-↓
-
-sync_nginx_risky_ips.py
-
-↓
-
-/etc/nginx/deception/risky_ips.map
-
-↓
-
-Nginx Reload
+```sh
+docker pull nginx:1.28-alpine
+scripts/verify_nginx.sh
 ```
 
-No manual intervention is required.
+The script creates a temporary internal Docker network, generates a policy for one of two test clients, validates Nginx configuration, and checks both upstream responses. It publishes no host ports and cleans up the test containers and network.
 
----
+## Process an EVE log from your lab
 
-# Dynamic Traffic Redirection
-
-### Normal User
-
-```text
-Client
-
-↓
-
-Nginx
-
-↓
-
-Real Web Server
+```sh
+python3 suricata_risk_engine.py --eve-log /path/to/eve.json --base-dir runtime
+python3 nginx_policy.py runtime/risky_ips.json runtime/risky.geo
 ```
 
-### Suspicious User
+The controller checkpoints the log, deduplicates repeated records, discounts related alerts in a short window, and decays scores over time. The exported include contains validated IP addresses only. A malformed snapshot leaves the previous include intact.
 
-```text
-Client
+Use [the Nginx example](nginx/deception.conf.example) in the `http` context of a dedicated lab configuration. Point its include and upstreams at your lab's managed paths, allow the Nginx master to read the generated include, and validate with `nginx -t` before reloading that lab instance. Nginx uses the connection's source address in the example. Behind a proxy or shared NAT, multiple clients may have the same observed address.
 
-↓
+## Evidence and next steps
 
-Nginx
+The test fixtures confirm scoring, repeat and decay behavior, checkpoint recovery, policy export, and routing. They use generated EVE records, so they do not measure Suricata detection quality or false positive rates in live traffic. Evaluating those rates requires labeled traffic that represents the intended environment.
 
-↓
-
-Honeypot
-```
-
----
-
-# Current Workflow
-
-```text
-Suricata IDS
-
-↓
-
-eve.json
-
-↓
-
-Python Controller
-
-↓
-
-SQLite Database
-
-↓
-
-Risk Score Calculation
-
-↓
-
-risky_ips.json
-
-↓
-
-Nginx Synchronization
-
-↓
-
-Automatic Reload
-
-↓
-
-Traffic Redirection
-
-↓
-
-Real Server / Honeypot
-```
-
----
-
-# Project Status
-
-## Completed
-
-- Nginx Reverse Proxy
-- Suricata Deployment
-- Custom Detection Rules
-- Python Controller
-- SQLite Integration
-- Risk Score System
-- Automatic JSON Generation
-- Automatic Nginx Synchronization
-- Dynamic Honeypot Redirection
-
----
-
-## In Progress
-
-- Risk Score Optimization
-- Time-based Score Decay
-- Honeypot Session Logging
-- Web Administration Dashboard
-- Kibana Visualization
-
----
-
-## Planned
-
-- Adaptive Risk Threshold
-- Machine Learning-based Risk Prediction
-- Threat Intelligence Integration
-- Multiple Honeypot Support
-- REST API
-- Docker Deployment
-
----
-
-# Technology Stack
-
-| Component | Technology |
-|------------|------------|
-| Operating System | Ubuntu Server |
-| IDS | Suricata 8.0.3 |
-| Reverse Proxy | Nginx |
-| Programming Language | Python 3 |
-| Database | SQLite |
-| Logging | Suricata eve.json |
-| Virtualization | VMware |
-
----
-
-# Project Goal
-
-This project aims to build an **Active Deception Platform** capable of
-
-- Detecting malicious network traffic
-- Evaluating attacker behavior
-- Automatically redirecting suspicious users
-- Collecting attack intelligence
-- Protecting production services without affecting legitimate users
-
----
-
-# Repository Structure
-
-```text
-Active-Deception/
-│
-├── controller/
-│   ├── controller.py
-│   ├── sync_nginx_risky_ips.py
-│   └── risky_ips.json
-│
-├── database/
-│   └── deception.db
-│
-├── nginx/
-│   └── deception_proxy.conf
-│
-├── suricata/
-│   └── local.rules
-│
-├── docs/
-│
-└── README.md
-```
-
----
-
-# License
-
-MIT License
+- [Suricata rules from the original lab](CustomRule.rules)
+- [Original lab notes, July 2026](0722update.md)
+- [Original project overview](https://github.com/IchBinYusi/ActiveDeception/blob/21d49c4cc268b32b892aa8bb698be7243e5ef049/README.md)
